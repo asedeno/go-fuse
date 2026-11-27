@@ -240,6 +240,78 @@ func TestNotifyEntry(t *testing.T) {
 	}
 }
 
+func TestNotifyExpireEntry(t *testing.T) {
+	tc := newTestCase(t, &testOptions{attrCache: true, entryCache: true})
+
+	// Unlike NotifyEntry, NotifyExpireEntry only expires the dentry
+	// timeout instead of unhashing it, so an open directory dentry is not
+	// marked "(deleted)".
+	if runtime.GOOS == "linux" {
+		if err := os.Mkdir(tc.origDir+"/dir", 0755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		f, err := os.Open(tc.mntDir + "/dir")
+		if err != nil {
+			t.Fatalf("Open(dir): %v", err)
+		}
+		defer f.Close()
+
+		errno := tc.loopback.EmbeddedInode().NotifyExpireEntry("dir")
+		if errno == syscall.ENOSYS {
+			t.Skip("kernel does not support CAP_HAS_EXPIRE_ONLY")
+		}
+		if errno != 0 {
+			t.Fatalf("NotifyExpireEntry(dir): %v", errno)
+		}
+		link, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+		if err != nil {
+			t.Fatalf("Readlink(/proc/self/fd): %v", err)
+		}
+		if strings.HasSuffix(link, " (deleted)") {
+			t.Fatalf("NotifyExpireEntry unhashed open directory dentry: %q", link)
+		}
+
+		if errno := tc.loopback.EmbeddedInode().NotifyEntry("dir"); errno != 0 {
+			t.Fatalf("NotifyEntry(dir): %v", errno)
+		}
+		link, err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+		if err != nil {
+			t.Fatalf("Readlink(/proc/self/fd) after NotifyEntry: %v", err)
+		}
+		if !strings.HasSuffix(link, " (deleted)") {
+			t.Fatalf("NotifyEntry did not unhash open directory dentry: %q", link)
+		}
+	}
+
+	// Verify NotifyExpireEntry still expires the cached dentry so the next
+	// lookup revalidates against the server.
+	orig := tc.origDir + "/file"
+	fn := tc.mntDir + "/file"
+	tc.writeOrig("file", "hello", 0644)
+
+	var st syscall.Stat_t
+	if err := syscall.Lstat(fn, &st); err != nil {
+		t.Fatalf("Lstat before: %v", err)
+	}
+	if err := os.Remove(orig); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if err := syscall.Lstat(fn, &st); err != nil {
+		t.Fatalf("Lstat cached: %v", err)
+	}
+
+	errno := tc.loopback.EmbeddedInode().NotifyExpireEntry("file")
+	if errno == syscall.ENOSYS {
+		t.Skip("kernel does not support CAP_HAS_EXPIRE_ONLY")
+	}
+	if errno != 0 {
+		t.Fatalf("NotifyExpireEntry(file): %v", errno)
+	}
+	if err := syscall.Lstat(fn, &st); err != syscall.ENOENT {
+		t.Fatalf("Lstat after NotifyExpireEntry: got %v, want ENOENT", err)
+	}
+}
+
 type forgetNode struct {
 	Inode
 	forgetCalled uint32
