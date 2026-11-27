@@ -789,10 +789,27 @@ func (ms *protocolServer) DeleteNotify(parent uint64, child uint64, name string)
 // within a directory changes. You should not hold any FUSE filesystem
 // locks, as that can lead to deadlock.
 func (ms *protocolServer) EntryNotify(parent uint64, name string) Status {
+	return ms.entryNotify(parent, name, 0)
+}
+
+// ExpireEntryNotify expires the timeout of a cached directory entry
+// without dropping it from the dcache (FUSE_EXPIRE_ONLY), so active
+// working directories and submounts are not unhashed. Returns ENOSYS
+// if the kernel does not advertise CAP_HAS_EXPIRE_ONLY. You should
+// not hold any FUSE filesystem locks, as that can lead to deadlock.
+func (ms *Server) ExpireEntryNotify(parent uint64, name string) Status {
+	if !ms.kernelSettings.SupportsNotify(NOTIFY_INVAL_ENTRY) || ms.kernelSettings.Flags64()&CAP_HAS_EXPIRE_ONLY == 0 {
+		return ENOSYS
+	}
+	return ms.entryNotify(parent, name, EXPIRE_ONLY)
+}
+
+func (ms *protocolServer) entryNotify(parent uint64, name string, flags uint32) Status {
 	req := newNotifyRequest(_OP_NOTIFY_INVAL_ENTRY)
 	entry := (*NotifyInvalEntryOut)(req.outData())
 	entry.Parent = parent
 	entry.NameLen = uint32(len(name))
+	entry.Flags = flags
 
 	// Many versions of FUSE generate stacktraces if the
 	// terminating null byte is missing.
